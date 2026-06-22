@@ -240,7 +240,17 @@ pub fn parse_fountain(content: &str) -> String {
         }
 
         if current_element.is_empty() {
-            if line.starts_with("INT.") || line.starts_with("EXT.") || line.starts_with("INT/EXT.") || line.starts_with("EXT/INT.") || line.starts_with(".") {
+            if line.starts_with("#") {
+                let act_title = line.trim_start_matches('#').trim();
+                paragraphs.push(ScriptParagraph {
+                    id: generate_uuid(),
+                    element_type: "ActBreak".to_string(),
+                    text: act_title.to_uppercase(),
+                    dual_id: None,
+                    revision_color: None,
+                    has_revision_mark: false,
+                });
+            } else if line.starts_with("INT.") || line.starts_with("EXT.") || line.starts_with("INT/EXT.") || line.starts_with("EXT/INT.") || line.starts_with(".") {
                 let heading = if line.starts_with(".") { &line[1..] } else { line };
                 paragraphs.push(ScriptParagraph {
                     id: generate_uuid(),
@@ -376,18 +386,20 @@ mod tests {
 
     #[test]
     fn test_fountain_parsing() {
-        let fountain = "INT. COFFEE SHOP - DAY\n\nA writer is typing away.\n\nWRITER\nHello World!";
+        let fountain = "# ACT I: THE DEPARTURE\n\nINT. COFFEE SHOP - DAY\n\nA writer is typing away.\n\nWRITER\nHello World!";
         let json_res = parse_fountain(fountain);
         let doc: ScriptDocument = serde_json::from_str(&json_res).unwrap();
         
-        assert_eq!(doc.content.len(), 4);
-        assert_eq!(doc.content[0].element_type, "SceneHeading");
-        assert_eq!(doc.content[0].text, "INT. COFFEE SHOP - DAY");
-        assert_eq!(doc.content[1].element_type, "Action");
-        assert_eq!(doc.content[2].element_type, "Character");
-        assert_eq!(doc.content[2].text, "WRITER");
-        assert_eq!(doc.content[3].element_type, "Dialogue");
-        assert_eq!(doc.content[3].text, "Hello World!");
+        assert_eq!(doc.content.len(), 5);
+        assert_eq!(doc.content[0].element_type, "ActBreak");
+        assert_eq!(doc.content[0].text, "ACT I: THE DEPARTURE");
+        assert_eq!(doc.content[1].element_type, "SceneHeading");
+        assert_eq!(doc.content[1].text, "INT. COFFEE SHOP - DAY");
+        assert_eq!(doc.content[2].element_type, "Action");
+        assert_eq!(doc.content[3].element_type, "Character");
+        assert_eq!(doc.content[3].text, "WRITER");
+        assert_eq!(doc.content[4].element_type, "Dialogue");
+        assert_eq!(doc.content[4].text, "Hello World!");
     }
 
     #[test]
