@@ -37,10 +37,18 @@
   });
 
   let outline = $state<any[]>([
-    { id: uuidv4(), sceneId: 'scene-1', title: 'INT. COFFEE SHOP - DAY', summary: 'A writer struggles to start a new script.', color: '#c084fc' }
+    { id: uuidv4(), sceneId: 'scene-1', title: 'INT. COFFEE SHOP - DAY', summary: 'A writer struggles to start a new script.', color: '#c084fc', storylineIds: ['subplot-1'] }
+  ]);
+
+  let storylines = $state<any[]>([
+    { id: 'subplot-1', name: 'A-Story: Heist', color: '#c084fc' },
+    { id: 'subplot-2', name: 'B-Story: Romance', color: '#f87171' },
+    { id: 'subplot-3', name: 'C-Story: Detective', color: '#34d399' }
   ]);
 
   let editorInstance = $state<any>(null);
+  let collabRoomId = $state<string | null>(null);
+  let collabInputRoom = $state('');
 
   // Set global theme class & initialize WASM
   onMount(async () => {
@@ -215,8 +223,108 @@
     currentTab = 'editor';
   }
 
+  function reorderEditorFromOutline() {
+    if (!editorInstance) return;
+    
+    const doc = editorInstance.state.doc;
+    const scenesMap = new Map<string, { start: number; end: number; nodes: any[] }>();
+    
+    let currentSceneId: string | null = null;
+    let currentStart = 0;
+    let currentNodes: any[] = [];
+    
+    doc.forEach((node: any, offset: number) => {
+      const pos = offset;
+      
+      if (node.type.name === 'sceneHeading') {
+        if (currentSceneId !== null) {
+          scenesMap.set(currentSceneId, {
+            start: currentStart,
+            end: pos,
+            nodes: currentNodes
+          });
+        }
+        currentSceneId = node.attrs.id;
+        currentStart = pos;
+        currentNodes = [node.toJSON()];
+      } else {
+        if (currentSceneId !== null) {
+          currentNodes.push(node.toJSON());
+        }
+      }
+    });
+    
+    if (currentSceneId !== null) {
+      scenesMap.set(currentSceneId, {
+        start: currentStart,
+        end: doc.content.size,
+        nodes: currentNodes
+      });
+    }
+
+    const newContentJSON: any[] = [];
+    
+    let firstSceneStart = doc.content.size;
+    scenesMap.forEach((scene) => {
+      if (scene.start < firstSceneStart) {
+        firstSceneStart = scene.start;
+      }
+    });
+    
+    doc.forEach((node: any, offset: number) => {
+      if (offset < firstSceneStart) {
+        newContentJSON.push(node.toJSON());
+      }
+    });
+
+    outline.forEach(card => {
+      const sceneData = scenesMap.get(card.sceneId);
+      if (sceneData) {
+        newContentJSON.push(...sceneData.nodes);
+      }
+    });
+
+    editorInstance.commands.setContent({
+      type: 'doc',
+      content: newContentJSON
+    });
+  }
+
   function handleReorder() {
-    console.log('Synchronizing editor structures...');
+    if (!editorInstance) return;
+    
+    const editorScenes: { sceneId: string; title: string }[] = [];
+    editorInstance.state.doc.forEach((node: any) => {
+      if (node.type.name === 'sceneHeading') {
+        editorScenes.push({
+          sceneId: node.attrs.id || '',
+          title: node.textContent || ''
+        });
+      }
+    });
+    
+    const outlineOrder = outline.map(c => c.sceneId);
+    const editorOrder = editorScenes.map(s => s.sceneId);
+    
+    const orderChanged = JSON.stringify(outlineOrder) !== JSON.stringify(editorOrder);
+    
+    if (orderChanged) {
+      reorderEditorFromOutline();
+    } else {
+      editorInstance.state.doc.descendants((node: any, pos: number) => {
+        if (node.type.name === 'sceneHeading') {
+          const matchingCard = outline.find(c => c.sceneId === node.attrs.id);
+          if (matchingCard && matchingCard.title !== node.textContent) {
+            const startPos = pos;
+            const endPos = pos + node.nodeSize;
+            editorInstance.chain()
+              .deleteRange(startPos + 1, endPos - 1)
+              .insertContentAt(startPos + 1, matchingCard.title)
+              .run();
+          }
+        }
+      });
+    }
   }
 </script>
 
@@ -240,6 +348,14 @@
         <button class="action-btn" onclick={() => document.getElementById('scx-file-input')?.click()} title="Open SCX Script">Open</button>
         <button class="action-btn" onclick={handleSaveSCX} title="Save SCX Script">Save</button>
         <button class="action-btn" onclick={() => document.getElementById('fountain-file-input')?.click()} title="Import Fountain Script">Import</button>
+        <button 
+          class="action-btn lock-btn" 
+          class:locked={metadata.locked} 
+          onclick={() => metadata.locked = !metadata.locked}
+          title="Lock or Unlock Script formatting"
+        >
+          {metadata.locked ? '🔒 Locked' : '🔓 Lock'}
+        </button>
       </div>
     </div>
     
@@ -253,6 +369,29 @@
     </div>
 
     <div class="toolbar-actions">
+      <!-- Collaboration status or Join controls -->
+      <div class="collab-box glass">
+        {#if collabRoomId}
+          <span class="collab-badge">🟢 {collabRoomId}</span>
+          <button class="collab-btn leave" onclick={() => { collabRoomId = null; collabInputRoom = ''; }} title="Leave Collaboration">Leave</button>
+        {:else}
+          <input 
+            type="text" 
+            placeholder="Room ID..." 
+            bind:value={collabInputRoom}
+            class="collab-input"
+            onkeydown={(e) => e.key === 'Enter' && collabInputRoom.trim() && (collabRoomId = collabInputRoom.trim())}
+          />
+          <button 
+            class="collab-btn" 
+            onclick={() => { if (collabInputRoom.trim()) collabRoomId = collabInputRoom.trim(); }}
+            disabled={!collabInputRoom.trim()}
+          >
+            Join
+          </button>
+        {/if}
+      </div>
+
       <button class="action-btn" class:active={showAiSidebar} onclick={() => showAiSidebar = !showAiSidebar}>AI Assistant</button>
       <button class="action-btn" onclick={handleExportPDF} title="Export to PDF">Export PDF</button>
       <button class="theme-toggle" onclick={toggleTheme} aria-label="Toggle light and dark mode">
@@ -274,6 +413,8 @@
         {#if sidebarTab === 'scenes'}
           <OutlineNavigator 
             bind:outline 
+            editor={editorInstance}
+            {storylines}
             onSelectScene={handleSelectScene}
             onReorder={handleReorder}
           />
@@ -294,6 +435,8 @@
           bind:activeElement
           bind:totalPages
           bind:activePage
+          bind:outline
+          {collabRoomId}
           {focusMode}
           {typewriterMode}
         />
@@ -562,5 +705,63 @@
   .sidebar-tabs button.active {
     background: rgba(255, 255, 255, 0.05);
     color: var(--text-accent);
+  }
+
+  /* Collaboration Box styles */
+  .collab-box {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 6px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-color);
+  }
+
+  .collab-badge {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--text-accent);
+    padding: 2px 6px;
+    background: rgba(192, 132, 252, 0.1);
+    border-radius: 4px;
+    text-transform: uppercase;
+  }
+
+  .collab-input {
+    background: transparent;
+    border: none;
+    outline: none;
+    color: #fff;
+    font-size: 11px;
+    width: 90px;
+    padding: 2px 4px;
+  }
+
+  .collab-btn {
+    border: none;
+    background: var(--text-accent);
+    color: #000;
+    font-size: 10px;
+    font-weight: 700;
+    border-radius: 4px;
+    padding: 3px 8px;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+
+  .collab-btn:hover {
+    filter: brightness(1.15);
+  }
+
+  .collab-btn.leave {
+    background: rgba(248, 113, 113, 0.15);
+    color: #f87171;
+  }
+
+  .action-btn.lock-btn.locked {
+    background: rgba(248, 113, 113, 0.15);
+    color: #f87171;
+    border-color: rgba(248, 113, 113, 0.3);
   }
 </style>

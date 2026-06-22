@@ -1,5 +1,6 @@
-import { Node, Mark } from '@tiptap/core';
+import { Node, Mark, Extension } from '@tiptap/core';
 import { v4 as uuidv4 } from 'uuid';
+import { ySyncPlugin, yUndoPlugin } from 'y-prosemirror';
 
 const commonAttributes = () => ({
   id: {
@@ -67,6 +68,9 @@ export const SceneHeading = Node.create({
       Enter: ({ editor }) => {
         return editor.commands.insertContent({ type: 'action', content: [] });
       },
+      Tab: ({ editor }) => {
+        return editor.commands.setNode('action');
+      },
     };
   },
 });
@@ -88,10 +92,7 @@ export const Action = Node.create({
   addKeyboardShortcuts() {
     return {
       Tab: ({ editor }) => {
-        const { selection } = editor.state;
-        const { from } = selection;
-        editor.commands.setNodeSelection(from);
-        return editor.commands.toggleNode('character', 'paragraph');
+        return editor.commands.setNode('character');
       },
     };
   },
@@ -115,6 +116,9 @@ export const Character = Node.create({
     return {
       Enter: ({ editor }) => {
         return editor.commands.insertContent({ type: 'dialogue', content: [] });
+      },
+      Tab: ({ editor }) => {
+        return editor.commands.setNode('parenthetical');
       },
     };
   },
@@ -140,10 +144,7 @@ export const Dialogue = Node.create({
         return editor.commands.insertContent({ type: 'action', content: [] });
       },
       Tab: ({ editor }) => {
-        const { selection } = editor.state;
-        const { from } = selection;
-        editor.commands.setNodeSelection(from);
-        return editor.commands.toggleNode('parenthetical', 'paragraph');
+        return editor.commands.setNode('parenthetical');
       },
     };
   },
@@ -168,6 +169,9 @@ export const Parenthetical = Node.create({
       Enter: ({ editor }) => {
         return editor.commands.insertContent({ type: 'dialogue', content: [] });
       },
+      Tab: ({ editor }) => {
+        return editor.commands.setNode('dialogue');
+      },
     };
   },
 });
@@ -190,6 +194,9 @@ export const Transition = Node.create({
     return {
       Enter: ({ editor }) => {
         return editor.commands.insertContent({ type: 'sceneHeading', content: [] });
+      },
+      Tab: ({ editor }) => {
+        return editor.commands.setNode('shot');
       },
     };
   },
@@ -214,6 +221,35 @@ export const Shot = Node.create({
       Enter: ({ editor }) => {
         return editor.commands.insertContent({ type: 'action', content: [] });
       },
+      Tab: ({ editor }) => {
+        return editor.commands.setNode('actBreak');
+      },
+    };
+  },
+});
+
+export const ActBreak = Node.create({
+  name: 'actBreak',
+  group: 'block',
+  content: 'inline*',
+  defining: true,
+  addAttributes() {
+    return commonAttributes();
+  },
+  parseHTML() {
+    return [{ tag: 'div.sc-act-break' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['div', { class: 'sc-element sc-act-break', ...HTMLAttributes }, 0];
+  },
+  addKeyboardShortcuts() {
+    return {
+      Enter: ({ editor }) => {
+        return editor.commands.insertContent({ type: 'sceneHeading', content: [] });
+      },
+      Tab: ({ editor }) => {
+        return editor.commands.setNode('sceneHeading');
+      },
     };
   },
 });
@@ -232,5 +268,22 @@ export const ProductionTag = Mark.create({
   renderHTML({ HTMLAttributes }) {
     return ['span', { class: `sc-tag sc-tag-${HTMLAttributes.type || 'prop'}`, ...HTMLAttributes }, 0];
   },
+});
+
+export const YjsSyncExtension = Extension.create({
+  name: 'yjsSyncExtension',
+  addOptions() {
+    return {
+      ydoc: null as any
+    };
+  },
+  addProseMirrorPlugins() {
+    if (!this.options.ydoc) return [];
+    const ytext = this.options.ydoc.getText('content');
+    return [
+      ySyncPlugin(ytext),
+      yUndoPlugin()
+    ];
+  }
 });
 

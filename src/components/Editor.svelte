@@ -11,9 +11,13 @@
     Parenthetical,
     Transition,
     Shot,
-    ProductionTag
+    ProductionTag,
+    ActBreak,
+    YjsSyncExtension
   } from '../editor/schema';
   import { extractSmartTypeData, type SmartTypeSuggestions } from '../editor/smarttype';
+  import { getAutocompleteSuggestions } from '../editor/autocomplete';
+  import { SimpleCollabProvider } from '../editor/collaboration';
   import * as Y from 'yjs';
 
   // Svelte 5 Runes for state
@@ -22,17 +26,197 @@
     activeElement = $bindable('Action'),
     totalPages = $bindable(1),
     activePage = $bindable(1),
+    outline = $bindable([]),
+    collabRoomId = null,
     focusMode = false,
     typewriterMode = false
   } = $props();
 
+  let collabProvider = $state<SimpleCollabProvider | null>(null);
+
+  $effect(() => {
+    if (collabRoomId) {
+      if (collabProvider) {
+        collabProvider.disconnect();
+      }
+      collabProvider = new SimpleCollabProvider(ydoc, collabRoomId);
+      console.log(`Connected to websocket collaboration room: ${collabRoomId}`);
+    } else {
+      if (collabProvider) {
+        collabProvider.disconnect();
+        collabProvider = null;
+      }
+    }
+  });
+
   let editorElement: HTMLDivElement;
+
+  function syncOutlineFromEditor(currentEditor: any) {
+    if (!currentEditor) return;
+    
+    const editorScenes: { sceneId: string; title: string }[] = [];
+    currentEditor.state.doc.forEach((node: any) => {
+      if (node.type.name === 'sceneHeading') {
+        editorScenes.push({
+          sceneId: node.attrs.id || '',
+          title: node.textContent || 'INT. UNTITLED SCENE'
+        });
+      }
+    });
+
+    let changed = false;
+    const newOutline = [...outline];
+
+    const activeSceneIds = new Set(editorScenes.map(s => s.sceneId));
+    let filteredOutline = newOutline.filter(card => {
+      if (!activeSceneIds.has(card.sceneId)) {
+        changed = true;
+        return false;
+      }
+      return true;
+    });
+
+    editorScenes.forEach((scene, index) => {
+      const existingIndex = filteredOutline.findIndex(card => card.sceneId === scene.sceneId);
+      if (existingIndex !== -1) {
+        if (filteredOutline[existingIndex].title !== scene.title) {
+          filteredOutline[existingIndex].title = scene.title;
+          changed = true;
+        }
+      } else {
+        filteredOutline.push({
+          id: uuidv4(),
+          sceneId: scene.sceneId,
+          title: scene.title,
+          summary: '',
+          color: '#60a5fa'
+        });
+        changed = true;
+      }
+    });
+
+    if (changed) {
+      outline = filteredOutline;
+    }
+  }
   let smartTypeSuggestions = $state<SmartTypeSuggestions>({ characters: [], locations: [], extensions: [] });
   let ydoc = new Y.Doc();
 
   let showTagMenu = $state(false);
   let menuX = $state(0);
   let menuY = $state(0);
+
+  // Autocomplete states
+  let showAutocomplete = $state(false);
+  let autocompleteX = $state(0);
+  let autocompleteY = $state(0);
+  let autocompleteList = $state<string[]>([]);
+  let autocompleteActiveIndex = $state(0);
+  let autocompleteType = $state<'character' | 'location' | 'extension' | 'tag' | null>(null);
+  let autocompleteQuery = $state('');
+
+  function checkAutocomplete(currentEditor: any) {
+    const { selection } = currentEditor.state;
+    const fromPos = selection.$from;
+    const currentType = fromPos.parent.type.name;
+    const text = fromPos.parent.textContent;
+    
+    const suggestionsData = getAutocompleteSuggestions(currentType, text, smartTypeSuggestions);
+    if (suggestionsData.type && suggestionsData.list.length > 0) {
+      autocompleteList = suggestionsData.list;
+      autocompleteType = suggestionsData.type;
+      autocompleteQuery = suggestionsData.query;
+      if (autocompleteActiveIndex >= autocompleteList.length) {
+        autocompleteActiveIndex = 0;
+      }
+      showAutocomplete = true;
+      
+      try {
+        const coords = currentEditor.view.coordsAtPos(selection.from);
+        const workspace = editorElement.closest('.editor-workspace');
+        if (workspace) {
+          const workspaceRect = workspace.getBoundingClientRect();
+          autocompleteX = coords.left - workspaceRect.left + workspace.scrollLeft;
+          autocompleteY = coords.bottom - workspaceRect.top + 5 + workspace.scrollTop;
+        }
+      } catch (e) {
+        showAutocomplete = false;
+      }
+    } else {
+      showAutocomplete = false;
+    }
+  }
+
+  function selectAutocompleteSuggestion(suggestion: string) {
+    if (!editor) return;
+    const { selection } = editor.state;
+    const fromPos = selection.$from;
+    const nodeText = fromPos.parent.textContent;
+    const nodeType = fromPos.parent.type.name;
+
+    const startPos = fromPos.before();
+    const endPos = fromPos.after();
+    
+    let replacement = suggestion;
+    
+    if (autocompleteType === 'tag') {
+      const lastHashIndex = nodeText.lastIndexOf('#');
+      const textBefore = nodeText.slice(0, lastHashIndex);
+      
+      editor.chain()
+        .focus()
+        .deleteRange(startPos + 1, endPos - 1)
+        .insertContentAt(startPos + 1, textBefore)
+        .run();
+        
+      const tagId = uuidv4();
+      const tagType = suggestion.toLowerCase();
+      editor.chain()
+        .focus()
+        .setMark('productionTag', { type: tagType, id: tagId })
+        .insertContent(suggestion)
+        .unsetMark('productionTag')
+        .insertContent(' ')
+        .run();
+        
+      showAutocomplete = false;
+      return;
+    } else if (autocompleteType === 'character' && nodeText.includes('@')) {
+      const lastAtIndex = nodeText.lastIndexOf('@');
+      const textBefore = nodeText.slice(0, lastAtIndex);
+      
+      editor.chain()
+        .focus()
+        .deleteRange(startPos + 1, endPos - 1)
+        .insertContentAt(startPos + 1, textBefore + suggestion + ' ')
+        .run();
+        
+      showAutocomplete = false;
+      return;
+    } else if (nodeType === 'sceneHeading') {
+      if (autocompleteType === 'location') {
+        const prefixes = ['INT.', 'EXT.', 'INT/EXT.', 'EXT/INT.'];
+        const matchedPrefix = prefixes.find(p => nodeText.toUpperCase().startsWith(p)) || '';
+        replacement = matchedPrefix ? `${matchedPrefix} ${suggestion}` : `INT. ${suggestion}`;
+      } else if (autocompleteType === 'extension') {
+        const parts = nodeText.split(' - ');
+        if (parts.length > 1) {
+          parts[parts.length - 1] = suggestion;
+          replacement = parts.join(' - ');
+        } else {
+          replacement = `${nodeText} - ${suggestion}`;
+        }
+      }
+    }
+    
+    editor.chain()
+      .focus()
+      .deleteRange(startPos + 1, endPos - 1)
+      .insertContentAt(startPos + 1, replacement)
+      .run();
+      
+    showAutocomplete = false;
+  }
 
   // Apply focus-mode class reactively
   $effect(() => {
@@ -78,18 +262,40 @@
         Parenthetical,
         Transition,
         Shot,
-        ProductionTag
+        ProductionTag,
+        ActBreak,
+        YjsSyncExtension.configure({ ydoc: ydoc })
       ],
       content: '<div class="sc-element sc-scene-heading" id="scene-1">INT. COFFEE SHOP - DAY</div><div class="sc-element sc-action" id="action-1">A writer sits at a table, staring blankly at a laptop screen.</div>',
+      editorProps: {
+        handleKeyDown: (view, event) => {
+          if (showAutocomplete && autocompleteList.length > 0) {
+            if (event.key === 'ArrowDown') {
+              autocompleteActiveIndex = (autocompleteActiveIndex + 1) % autocompleteList.length;
+              return true;
+            }
+            if (event.key === 'ArrowUp') {
+              autocompleteActiveIndex = (autocompleteActiveIndex - 1 + autocompleteList.length) % autocompleteList.length;
+              return true;
+            }
+            if (event.key === 'Enter') {
+              selectAutocompleteSuggestion(autocompleteList[autocompleteActiveIndex]);
+              return true;
+            }
+            if (event.key === 'Escape') {
+              showAutocomplete = false;
+              return true;
+            }
+          }
+          return false;
+        }
+      },
       onTransaction: () => {
-        // Force update the Svelte editor state reference
         editor = editor;
       },
       onUpdate: ({ editor: currentEditor }) => {
-        // Recalculate autocomplete index lists
         smartTypeSuggestions = extractSmartTypeData(currentEditor);
         
-        // Track formatting and current node type
         const { selection } = currentEditor.state;
         const fromPos = selection.$from;
         const currentType = fromPos.parent.type.name;
@@ -100,12 +306,13 @@
         else if (currentType === 'parenthetical') activeElement = 'Parenthetical';
         else if (currentType === 'transition') activeElement = 'Transition';
         else if (currentType === 'shot') activeElement = 'Shot';
+        else if (currentType === 'actBreak') activeElement = 'Act Break';
         
-        // Paginate dynamically
+        checkAutocomplete(currentEditor);
+        syncOutlineFromEditor(currentEditor);
         paginate();
       },
       onSelectionUpdate: ({ editor: currentEditor }) => {
-        // 1. Highlight active focus element
         const editorDom = editorElement.querySelector('.tiptap');
         if (editorDom) {
           editorDom.querySelectorAll('.active-focus').forEach(el => el.classList.remove('active-focus'));
@@ -117,12 +324,9 @@
             if (domNode) {
               domNode.classList.add('active-focus');
             }
-          } catch (e) {
-            // position might be out of range
-          }
+          } catch (e) {}
         }
-
-        // 2. Typewriter scrolling
+ 
         if (typewriterMode) {
           const { $from: fromPos } = currentEditor.state.selection;
           try {
@@ -137,7 +341,7 @@
                 const elementCenter = rect.top + rect.height / 2;
                 const workspaceCenter = workspaceRect.top + workspaceRect.height / 2;
                 const offset = elementCenter - workspaceCenter;
-
+ 
                 if (Math.abs(offset) > 15) {
                   workspace.scrollBy({
                     top: offset,
@@ -146,12 +350,9 @@
                 }
               }
             }
-          } catch (e) {
-            // ignore silently
-          }
+          } catch (e) {}
         }
-
-        // 3. Floating tag menu checking
+ 
         const { selection } = currentEditor.state;
         if (selection && !selection.empty) {
           const { from, to } = selection;
@@ -164,8 +365,6 @@
             const workspace = editorElement.closest('.editor-workspace');
             if (workspace) {
               const workspaceRect = workspace.getBoundingClientRect();
-              
-              // Position bubble menu centered above selection, accounting for scroll offset
               menuX = (startCoords.left + endCoords.left) / 2 - workspaceRect.left + workspace.scrollLeft;
               menuY = startCoords.top - workspaceRect.top - 45 + workspace.scrollTop;
               showTagMenu = true;
@@ -176,6 +375,8 @@
         } else {
           showTagMenu = false;
         }
+
+        checkAutocomplete(currentEditor);
       }
     });
 
@@ -229,6 +430,20 @@
 </script>
 
 <div class="editor-workspace">
+  {#if showAutocomplete && autocompleteList.length > 0}
+    <div class="autocomplete-dropdown glass" style="left: {autocompleteX}px; top: {autocompleteY}px;">
+      {#each autocompleteList as item, idx}
+        <button 
+          class="autocomplete-item" 
+          class:active={idx === autocompleteActiveIndex}
+          onclick={() => selectAutocompleteSuggestion(item)}
+        >
+          {item}
+        </button>
+      {/each}
+    </div>
+  {/if}
+
   {#if showTagMenu}
     <div class="floating-tag-menu glass" style="left: {menuX}px; top: {menuY}px;">
       <button onclick={() => applyProductionTag('prop')} class="tag-btn prop">Prop</button>
@@ -357,5 +572,41 @@
     width: 1px;
     background: rgba(255, 255, 255, 0.1);
     margin: 0 4px;
+  }
+
+  /* Autocomplete Dropdown */
+  .autocomplete-dropdown {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    padding: 4px;
+    border-radius: 6px;
+    z-index: 110;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    background: rgba(22, 23, 28, 0.98);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    max-height: 200px;
+    overflow-y: auto;
+    min-width: 150px;
+    pointer-events: auto;
+  }
+
+  .autocomplete-item {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    padding: 6px 12px;
+    text-align: left;
+    font-size: 11px;
+    font-family: var(--font-mono);
+    cursor: pointer;
+    border-radius: 4px;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .autocomplete-item:hover,
+  .autocomplete-item.active {
+    background: var(--text-accent);
+    color: #000;
   }
 </style>

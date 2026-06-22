@@ -30,3 +30,4 @@ dist-ssr
 # Local NPM Cache
 .npm_cache/
 
+npm-cache/
